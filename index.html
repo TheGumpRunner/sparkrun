@@ -854,8 +854,9 @@ const ring = L.circle(FALLBACK, { radius: prefs.radius, color: '#ff4b3e', weight
 const target = L.circleMarker(FALLBACK, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#fff', fillOpacity: 1 });
 
 /* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap) ---------- */
-const SPACING = 25, FETCH_R = 900;
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const SPACING = 25, FETCH_R = 750;
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+let retryAt = 0, lastErr = '';
 const items = new Map(); // id -> {p, orb, layer}
 const pts = new Map();   // id -> [lat,lng] spark spots on the path network
 const near = new Map();  // 15 m buckets, to keep spots from piling up where paths meet
@@ -890,26 +891,34 @@ function addWays(els) {
   });
 }
 async function loadRoads(p) {
-  if (fetching || fetched.some(c => dist(c, p) < FETCH_R - GEN_R - 50)) return;
+  if (fetching || Date.now() < retryAt || fetched.some(c => dist(c, p) < FETCH_R - GEN_R - 50)) return;
   fetching = true;
-  if (roads === null) banner('Finding roads and trails near you…');
+  if (!roads) banner('Finding roads and trails near you…');
   const s = offset(p, -FETCH_R, -FETCH_R), n = offset(p, FETCH_R, FETCH_R);
-  const q = `[out:json][timeout:25];way["highway"]["highway"!~"^(motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway|elevator|platform|corridor)$"]["access"!~"^(private|no)$"]["foot"!~"^(no|private)$"]["service"!~"^(driveway|parking_aisle|drive-through)$"](${s[0]},${s[1]},${n[0]},${n[1]});out geom;`;
-  let ok = false;
+  const q = `[out:json][timeout:25];way["highway"]["highway"!~"^(motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway|elevator|platform|corridor)$"]["access"!~"^(private|no)$"]["foot"!~"^(no|private)$"]["service"!~"^(driveway|parking_aisle|drive-through)$"](${s[0].toFixed(5)},${s[1].toFixed(5)},${n[0].toFixed(5)},${n[1].toFixed(5)});out geom;`;
+  let ok = false, errs = [];
   for (const url of OVERPASS) {
     try {
-      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
-      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
-      clearTimeout(t);
-      if (!r.ok) continue;
-      addWays((await r.json()).elements || []); ok = true; break;
-    } catch (e) {}
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 25000);
+      const r = await fetch(url + '?data=' + encodeURIComponent(q), { signal: ctl.signal });
+      if (!r.ok) { clearTimeout(t); errs.push(new URL(url).host + ' ' + r.status); continue; }
+      const j = await r.json(); clearTimeout(t);
+      if (!j.elements || !j.elements.length && j.remark) { errs.push(new URL(url).host + ' busy'); continue; }
+      addWays(j.elements); ok = true; break;
+    } catch (e) { errs.push(new URL(url).host + ' ' + (e.name === 'AbortError' ? 'timeout' : 'blocked')); }
   }
   fetching = false;
-  if (ok) { fetched.push(p); if (roads === null) $('banner').classList.remove('on'); roads = true; }
-  else if (roads === null) { roads = false; banner("Couldn't load roads and trails, so sparks are on a plain grid for now."); }
+  if (ok) {
+    fetched.push(p);
+    if (!roads) { items.forEach(it => it.layer.remove()); items.clear(); $('banner').classList.remove('on'); }
+    roads = true;
+  } else {
+    lastErr = errs.join(', '); retryAt = Date.now() + 20000;
+    if (!roads) { roads = false; banner("Couldn't load roads and trails yet, so sparks are on a grid. Retrying every 20 s. (" + lastErr + ')'); }
+  }
   if (S.pos) genAround(S.pos, true);
 }
+setInterval(() => { if (started && S.pos && roads === false) loadRoads(S.pos); }, 20000);
 function place(id, q) {
   const orb = rnd(hash(today + id))() < 1 / ORB_EVERY;
   const layer = orb ? L.marker(q, { icon: orbIcon, interactive: false })
@@ -919,7 +928,7 @@ function place(id, q) {
 function genAround(p, noLoad) {
   if (!started) return;
   genAt = p;
-  if (roads !== false && !noLoad) loadRoads(p);
+  if (!noLoad) loadRoads(p);
   const keep = new Set();
   if (roads) {
     for (const [id, q] of pts) {
