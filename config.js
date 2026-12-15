@@ -5,5 +5,5 @@
    Leave them empty and the game keeps everything on the phone, as before. */
 window.SPARKRUN_CONFIG = {
   url: '',
-  key: ''
+  key: 'sb_publishable_sLS8bs6zdAwHSqQi1FhNCw_nQoWnKxg'
 };
