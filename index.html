@@ -853,72 +853,136 @@ const trail = L.polyline([], { color: '#ff4b3e', weight: 5, opacity: .75 }).addT
 const ring = L.circle(FALLBACK, { radius: prefs.radius, color: '#ff4b3e', weight: 1, fillOpacity: .08, interactive: false }).addTo(map);
 const target = L.circleMarker(FALLBACK, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#fff', fillOpacity: 1 });
 
-/* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap) ---------- */
-const SPACING = 25, FETCH_R = 750;
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
-let retryAt = 0, lastErr = '';
+/* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap data via OpenFreeMap vector tiles) ---------- */
+const SPACING = 25, Z = 14;
+const SKIP = /^(motorway|trunk|transit|rail|ferry|aerialway|busway|bus_guideway|raceway)$|_construction$/;
 const items = new Map(); // id -> {p, orb, layer}
 const pts = new Map();   // id -> [lat,lng] spark spots on the path network
-const near = new Map();  // 15 m buckets, to keep spots from piling up where paths meet
-const seenWays = new Set();
-const fetched = [];
-let genAt = null, fetching = false, roads = null, started = false;
+const near = new Map();  // 20 m buckets, to keep spots from piling up where paths meet
+const tilesDone = new Set(), tilesBusy = new Set();
+let genAt = null, roads = null, started = false, tileUrl = null, retryAt = 0;
+
+/* minimal vector tile reader: returns [{props, lines:[[ [px,py],... ]]}] for one layer */
+function readMVT(buf, want) {
+  const b = new Uint8Array(buf); let i = 0;
+  const varint = () => { let r = 0, s = 0, c; do { c = b[i++]; r += (c & 0x7f) * 2 ** s; s += 7; } while (c & 0x80); return r; };
+  const skip = w => { if (w === 0) varint(); else if (w === 1) i += 8; else if (w === 2) { const l = varint(); i += l; } else if (w === 5) i += 4; };
+  const str = (s, e) => new TextDecoder().decode(b.subarray(s, e));
+  const packed = end => { const a = []; while (i < end) a.push(varint()); return a; };
+  const out = [];
+  while (i < b.length) {
+    const t = varint();
+    if (t >> 3 !== 3 || (t & 7) !== 2) { skip(t & 7); continue; }
+    const lend = varint() + i;
+    let name = '', extent = 4096; const keys = [], vals = [], feats = [];
+    while (i < lend) {
+      const lt = varint(), f = lt >> 3;
+      if (f === 1) { const l = varint(); name = str(i, i + l); i += l; }
+      else if (f === 2) { const l = varint(); feats.push([i, i + l]); i += l; }
+      else if (f === 3) { const l = varint(); keys.push(str(i, i + l)); i += l; }
+      else if (f === 4) {
+        const vend = varint() + i; let v = null;
+        while (i < vend) { const vt = varint(); if (vt >> 3 === 1) { const l = varint(); v = str(i, i + l); i += l; } else if ((vt & 7) === 0) v = varint(); else skip(vt & 7); }
+        vals.push(v);
+      }
+      else if (f === 5) extent = varint();
+      else skip(lt & 7);
+    }
+    if (name !== want) { i = lend; continue; }
+    const save = i;
+    for (const [fs, fe] of feats) {
+      i = fs; let type = 0, tags = [], geom = [];
+      while (i < fe) {
+        const ft = varint(), f = ft >> 3;
+        if (f === 2) { const l = varint(); tags = packed(i + l); }
+        else if (f === 3) type = varint();
+        else if (f === 4) { const l = varint(); geom = packed(i + l); }
+        else skip(ft & 7);
+      }
+      if (type !== 2) continue;
+      const props = {}; for (let k = 0; k < tags.length; k += 2) props[keys[tags[k]]] = vals[tags[k + 1]];
+      const lines = []; let x = 0, y = 0, cur = null;
+      for (let k = 0; k < geom.length;) {
+        const c = geom[k++], id = c & 7, n = c >> 3;
+        for (let m = 0; m < n && id !== 7; m++) {
+          const dx = geom[k++], dy = geom[k++];
+          x += (dx >>> 1) ^ -(dx & 1); y += (dy >>> 1) ^ -(dy & 1);
+          if (id === 1) { cur = []; lines.push(cur); }
+          cur.push([x / extent, y / extent]);
+        }
+      }
+      out.push({ props, lines });
+    }
+    i = save;
+  }
+  return out;
+}
 
 function addSpot(q) {
-  const bi = Math.floor(q[0] * mLat / 15), bj = Math.floor(q[1] * mLng(q[0]) / 15);
+  const bi = Math.floor(q[0] * mLat / 20), bj = Math.floor(q[1] * mLng(Math.round(q[0])) / 20);
   for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++)
-    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o, q) < SPACING * 0.6) return;
+    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o, q) < SPACING * 0.8) return;
   const k = bi + ':' + bj; (near.get(k) || near.set(k, []).get(k)).push(q);
   pts.set('r' + Math.round(q[0] * 1e5) + ':' + Math.round(q[1] * 1e5), q);
 }
-function addWays(els) {
-  els.filter(e => e.type === 'way' && e.geometry && !seenWays.has(e.id)).sort((x, y) => x.id - y.id).forEach(w => {
-    seenWays.add(w.id);
-    const g = w.geometry.map(n => [n.lat, n.lon]);
-    let len = 0; for (let i = 1; i < g.length; i++) len += dist(g[i - 1], g[i]);
-    if (len < 4) return;
-    const n = Math.max(1, Math.round(len / SPACING)), gap = len / n;
-    let want = gap / 2, run = 0;
-    for (let i = 1; i < g.length && want < len; i++) {
-      const d = dist(g[i - 1], g[i]);
-      while (want <= run + d && want < len) {
-        const f = d ? (want - run) / d : 0;
-        addSpot([g[i - 1][0] + (g[i][0] - g[i - 1][0]) * f, g[i - 1][1] + (g[i][1] - g[i - 1][1]) * f]);
-        want += gap;
-      }
-      run += d;
+// put a spot every SPACING metres along a line of [lat,lng]; keep(q) says whether a spot belongs to this tile
+function addLine(g, keep) {
+  let len = 0; for (let i = 1; i < g.length; i++) len += dist(g[i - 1], g[i]);
+  if (len < 4) return;
+  const n = Math.max(1, Math.round(len / SPACING)), gap = len / n;
+  let want = gap / 2, run = 0;
+  for (let i = 1; i < g.length && want < len; i++) {
+    const d = dist(g[i - 1], g[i]);
+    while (want <= run + d && want < len) {
+      const f = d ? (want - run) / d : 0;
+      const q = [g[i - 1][0] + (g[i][0] - g[i - 1][0]) * f, g[i - 1][1] + (g[i][1] - g[i - 1][1]) * f];
+      if (keep(q)) addSpot(q);
+      want += gap;
     }
-  });
+    run += d;
+  }
+}
+const N = 2 ** Z;
+const tileOf = p => [Math.floor((p[1] + 180) / 360 * N), Math.floor((1 - Math.asinh(Math.tan(p[0] * Math.PI / 180)) / Math.PI) / 2 * N)];
+const tileLL = (x, y) => [Math.atan(Math.sinh(Math.PI * (1 - 2 * y / N))) * 180 / Math.PI, x / N * 360 - 180];
+async function loadTile(x, y) {
+  const key = x + '/' + y; tilesBusy.add(key);
+  try {
+    if (!tileUrl) { const r = await fetch('https://tiles.openfreemap.org/planet'); if (!r.ok) throw new Error('index ' + r.status); tileUrl = (await r.json()).tiles[0]; }
+    const r = await fetch(tileUrl.replace('{z}', Z).replace('{x}', x).replace('{y}', y));
+    if (!r.ok) throw new Error('tile ' + r.status);
+    const feats = readMVT(await r.arrayBuffer(), 'transportation');
+    const [n, w] = tileLL(x, y), [sth, e] = tileLL(x + 1, y + 1);
+    const inside = q => q[0] <= n && q[0] > sth && q[1] >= w && q[1] < e;
+    for (const f of feats) {
+      const c = f.props.class || '', sub = f.props.subclass || '';
+      if (SKIP.test(c) || sub === 'platform' || sub === 'corridor' || f.props.brunnel === 'tunnel') continue;
+      for (const line of f.lines) addLine(line.map(([u, v]) => tileLL(x + u, y + v)), inside);
+    }
+    tilesDone.add(key); return true;
+  } catch (e) { loadRoads.err = e.message || 'blocked'; return false; }
+  finally { tilesBusy.delete(key); }
 }
 async function loadRoads(p) {
-  if (fetching || Date.now() < retryAt || fetched.some(c => dist(c, p) < FETCH_R - GEN_R - 50)) return;
-  fetching = true;
+  if (Date.now() < retryAt) return;
+  const want = new Set();
+  for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) { const [x, y] = tileOf(offset(p, dx * (GEN_R + 150), dy * (GEN_R + 150))); want.add(x + '/' + y); }
+  const todo = [...want].filter(k => !tilesDone.has(k) && !tilesBusy.has(k));
+  if (!todo.length) return;
   if (!roads) banner('Finding roads and trails near you…');
-  const s = offset(p, -FETCH_R, -FETCH_R), n = offset(p, FETCH_R, FETCH_R);
-  const q = `[out:json][timeout:25];way["highway"]["highway"!~"^(motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway|elevator|platform|corridor)$"]["access"!~"^(private|no)$"]["foot"!~"^(no|private)$"]["service"!~"^(driveway|parking_aisle|drive-through)$"](${s[0].toFixed(5)},${s[1].toFixed(5)},${n[0].toFixed(5)},${n[1].toFixed(5)});out geom;`;
-  let ok = false, errs = [];
-  for (const url of OVERPASS) {
-    try {
-      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 25000);
-      const r = await fetch(url + '?data=' + encodeURIComponent(q), { signal: ctl.signal });
-      if (!r.ok) { clearTimeout(t); errs.push(new URL(url).host + ' ' + r.status); continue; }
-      const j = await r.json(); clearTimeout(t);
-      if (!j.elements || !j.elements.length && j.remark) { errs.push(new URL(url).host + ' busy'); continue; }
-      addWays(j.elements); ok = true; break;
-    } catch (e) { errs.push(new URL(url).host + ' ' + (e.name === 'AbortError' ? 'timeout' : 'blocked')); }
-  }
-  fetching = false;
-  if (ok) {
-    fetched.push(p);
+  const ok = await Promise.all(todo.map(k => loadTile(...k.split('/').map(Number))));
+  if (ok.some(Boolean)) {
     if (!roads) { items.forEach(it => it.layer.remove()); items.clear(); $('banner').classList.remove('on'); }
     roads = true;
-  } else {
-    lastErr = errs.join(', '); retryAt = Date.now() + 20000;
-    if (!roads) { roads = false; banner("Couldn't load roads and trails yet, so sparks are on a grid. Retrying every 20 s. (" + lastErr + ')'); }
+  }
+  if (!ok.every(Boolean)) {
+    retryAt = Date.now() + 20000;
+    if (!roads) { roads = false; banner("Couldn't load roads and trails yet, so sparks are on a grid. Retrying every 20 s. (" + loadRoads.err + ')'); }
   }
   if (S.pos) genAround(S.pos, true);
 }
-setInterval(() => { if (started && S.pos && roads === false) loadRoads(S.pos); }, 20000);
+setInterval(() => { if (started && S.pos) loadRoads(S.pos); }, 20000);
+
 function place(id, q) {
   const orb = rnd(hash(today + id))() < 1 / ORB_EVERY;
   const layer = orb ? L.marker(q, { icon: orbIcon, interactive: false })
