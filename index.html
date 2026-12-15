@@ -728,6 +728,7 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
 .seg button.on{background:var(--ink);color:#fff}
 #sheet p,#lb p{margin:0;font-size:14px;color:#6b5a55}
 #reset{background:transparent;color:var(--deep);text-decoration:underline;justify-self:start;padding:0}
+button.imp{background:var(--ink);color:#fff;font-weight:700}
 #close,#lbClose{background:var(--red);color:#fff;font-weight:800}
 #intro{position:fixed;inset:0;z-index:1100;background:var(--red);color:#fff;display:flex;flex-direction:column;justify-content:center;padding:24px max(24px,env(safe-area-inset-left,0px));gap:18px}
 #intro.off{display:none}
@@ -784,6 +785,8 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
     <div class="row"><label>Pickup radius</label><div class="seg" id="segR"></div><p>How close you need to get. Bigger is kinder to jumpy GPS.</p></div>
     <div class="row"><label>Shadows chasing you</label><div class="seg" id="segS"></div></div>
     <div class="row"><label>Test mode speed</label><div class="seg" id="segV"></div><p>In test mode, tap the map and your runner heads there at this speed.</p></div>
+    <div class="row"><label>Runs from other apps</label><button id="impBtn" class="imp">Import a run (GPX or TCX file)</button><p>Ran with Strava, a watch or another app? Import the file and Sparkrun collects every spark you passed.</p></div>
+    <input id="gpx" type="file" hidden>
     <button id="reset">Bring back all sparks and clear this run</button>
     <button id="close">Done</button>
   </div>
@@ -795,6 +798,7 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
     <div class="seg" id="segL"></div>
     <ol id="lbList"></ol>
     <p id="lbNote">Your runs are saved on this phone. Grey names are sample runners: a shared board for everyone needs a server, which is the next step.</p>
+    <button id="impBtn2" class="imp">Import a run from Strava or a GPX file</button>
     <button id="lbClose">Done</button>
   </div>
 </div>
@@ -1330,6 +1334,101 @@ $('finish').onclick = async () => {
   trail.setLatLngs([]); persist(); setRunning(false); resetShades();
   board.run = run; board.tab = 'today'; showBoard();
 };
+/* ---------- import a run recorded by another app (GPX from Strava, Garmin, etc., or TCX) ---------- */
+function parseTrack(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  const tag = (el, n) => el.getElementsByTagNameNS('*', n)[0]?.textContent;
+  const out = [];
+  for (const n of ['trkpt', 'rtept']) for (const el of doc.getElementsByTagNameNS('*', n)) {
+    const la = parseFloat(el.getAttribute('lat')), lo = parseFloat(el.getAttribute('lon'));
+    if (isFinite(la) && isFinite(lo)) out.push({ p: [la, lo], t: Date.parse(tag(el, 'time') || '') || null });
+  }
+  if (!out.length) for (const el of doc.getElementsByTagNameNS('*', 'Trackpoint')) {
+    const la = parseFloat(tag(el, 'LatitudeDegrees')), lo = parseFloat(tag(el, 'LongitudeDegrees'));
+    if (isFinite(la) && isFinite(lo)) out.push({ p: [la, lo], t: Date.parse(tag(el, 'Time') || '') || null });
+  }
+  return out;
+}
+// which sparks a track passes, and when; on Pro a spark passed again after it has come back counts again
+function scoreTrack(tr, spots, plan, radius, before) {
+  const wait = RESPAWN[plan] || RESPAWN.free, hits = [];
+  let s0 = 90, w0 = 180, n0 = -90, e0 = -180;
+  for (const { p } of tr) { s0 = Math.min(s0, p[0]); n0 = Math.max(n0, p[0]); w0 = Math.min(w0, p[1]); e0 = Math.max(e0, p[1]); }
+  const padLat = (radius + 5) / mLat, padLng = (radius + 5) / mLng(s0);
+  for (const [id, q] of spots) {
+    if (q[0] < s0 - padLat || q[0] > n0 + padLat || q[1] < w0 - padLng || q[1] > e0 + padLng) continue;
+    let last = before(id), inPass = false;
+    for (let i = 1; i < tr.length; i++) {
+      const a = tr[i - 1].p, b = tr[i].p;
+      if (Math.abs(q[0] - a[0]) * mLat > 400 && Math.abs(q[0] - b[0]) * mLat > 400) { inPass = false; continue; }
+      const near = segDist(q, a, b) <= radius;
+      if (near && !inPass) {
+        const t = tr[i - 1].t;
+        if (last == null || t - last >= wait) {
+          hits.push({ id, t, orb: rnd(hash(id + ':' + (last || today)))() < 1 / ORB_EVERY });
+          last = t;
+        }
+      }
+      inPass = near;
+    }
+  }
+  return hits.sort((x, y) => x.t - y.t);
+}
+let routeLine = null;
+async function importRun(file) {
+  if (S.running) { banner('Pause your current run before importing one.'); return; }
+  let tr;
+  try { tr = parseTrack(await file.text()); } catch (e) { tr = []; }
+  if (tr.length < 2) { banner("That file has no route in it. Pick a .gpx or .tcx file from Strava or your watch's app."); return; }
+  const timed = tr.every(x => x.t);
+  const now = Date.now();
+  if (!timed) tr.forEach(x => x.t = now);
+  const key = 'imp:' + tr.length + ':' + tr[0].t + ':' + tr[0].p.map(v => v.toFixed(5));
+  const done = store.get('imported', []);
+  if (done.includes(key)) { banner('You already imported this run.'); return; }
+  $('lb').classList.remove('on'); $('sheet').classList.remove('on');
+  started = true; $('intro').classList.add('off');
+  let km = 0; for (let i = 1; i < tr.length; i++) km += dist(tr[i - 1].p, tr[i].p) / 1000;
+  const ms = timed ? tr[tr.length - 1].t - tr[0].t : 0;
+  const tiles = [...new Set(tr.map(x => tileOf(x.p).join('/')))].filter(k => !tilesDone.has(k));
+  if (tiles.length > 120) { banner('That run is too long to import here (over 120 map tiles).'); return; }
+  let fails = 0;
+  for (let i = 0; i < tiles.length; i += 6) {
+    banner(`Finding the sparks along your run… ${Math.min(i + 6, tiles.length)} of ${tiles.length} map pieces`);
+    const ok = await Promise.all(tiles.slice(i, i + 6).map(k => loadTile(...k.split('/').map(Number))));
+    fails += ok.filter(x => !x).length;
+  }
+  if (fails && fails === tiles.length) { banner("Couldn't load the map along your run. Check your connection and try again."); return; }
+  roads = true;
+  const hits = scoreTrack(tr, pts, prefs.plan, prefs.radius, id => got.get(id) ?? null);
+  let score = 0, sparks = 0;
+  for (const h of hits) { score += h.orb ? 50 : 10; if (!h.orb) sparks++; if (!(got.get(h.id) >= h.t)) got.set(h.id, h.t); }
+  const run = { name: prefs.name || 'You', score, km: +km.toFixed(2), ms, at: tr[0].t, imported: true };
+  if (cloud.user && cloud.sb) {
+    try {
+      banner('Saving your run to the shared board…');
+      const { data: rid, error } = await cloud.sb.rpc('start_run');
+      if (error || rid == null) throw error || new Error('no run');
+      for (const h of hits) await cloud.sb.rpc('collect_spark', { p_run: rid, p_spark: h.id, p_orb: h.orb });
+      const f = await cloud.sb.rpc('finish_run', { p_run: rid, p_km: run.km, p_ms: ms, p_test: false });
+      if (!f.error && typeof f.data === 'number') { run.score = f.data; run.cloud = true; }
+    } catch (e) { banner("Couldn't reach the shared board, so this run is saved on this phone only."); }
+  }
+  runs.push(run); store.set('runs', runs.slice(-200));
+  done.push(key); store.set('imported', done.slice(-100));
+  persist();
+  for (const [id, it] of items) if (taken(id)) { it.layer.remove(); items.delete(id); }
+  if (routeLine) routeLine.remove();
+  routeLine = L.polyline(tr.map(x => x.p), { color: '#d6127e', weight: 5, opacity: .8, interactive: false }).addTo(map);
+  follow = false; map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
+  setTimeout(() => {
+    banner(`Imported: ${run.km.toFixed(2)} km, ${sparks} sparks${hits.length > sparks ? ' and ' + (hits.length - sparks) + ' power orbs' : ''}, ${run.score} points.` + (run.cloud && run.score < score ? ' The server counted fewer, because some of those sparks hadn\'t come back yet.' : ''));
+    board.run = run; board.tab = 'all'; showBoard();
+  }, 400);
+}
+$('impBtn').onclick = $('impBtn2').onclick = () => { $('gpx').value = ''; $('gpx').click(); };
+$('gpx').onchange = () => { const f = $('gpx').files[0]; if (f) importRun(f); };
+
 const SAMPLE = [['Maya R.', 1840, 9.2], ['Dev P.', 1510, 7.8], ['Jonah K.', 1290, 6.1], ['Priya S.', 980, 5.4], ['Luis M.', 720, 4.0], ['Ana T.', 430, 2.5]];
 const board = { tab: 'today', run: null };
 const esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
