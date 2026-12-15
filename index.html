@@ -1028,11 +1028,14 @@ const ring = L.circle(FALLBACK, { radius: prefs.radius, color: '#ff4b3e', weight
 const target = L.circleMarker(FALLBACK, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#fff', fillOpacity: 1 });
 
 /* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap data via OpenFreeMap vector tiles) ---------- */
-const SPACING = 200, GAP = SPACING * 0.8, Z = 14;
+// Spacing follows how many roads and trails there are: about 300 m apart downtown, about 60 m apart out in the country.
+// It is worked out per ~400 m patch from the km of path in and around that patch.
+const SP_MIN = 60, SP_MAX = 320, SP_K = 60, CELLS = 4, BUCKET = SP_MAX * 0.8, Z = 14;
+const spacingFor = kmPerKm2 => Math.max(SP_MIN, Math.min(SP_MAX, SP_K * Math.sqrt(kmPerKm2)));
 const SKIP = /^(motorway|trunk|transit|rail|ferry|aerialway|busway|bus_guideway|raceway)$|_construction$/;
 const items = new Map(); // id -> {p, orb, layer}
 const pts = new Map();   // id -> [lat,lng] spark spots on the path network
-const near = new Map();  // GAP-sized buckets, to keep spots from piling up where paths meet
+const near = new Map();  // BUCKET-sized buckets, to keep spots from piling up where paths meet
 const tilesDone = new Set(), tilesBusy = new Set();
 let genAt = null, roads = null, started = false, tileUrl = null, retryAt = 0;
 
@@ -1092,26 +1095,27 @@ function readMVT(buf, want) {
   return out;
 }
 
-function addSpot(q) {
-  const bi = Math.floor(q[0] * mLat / GAP), bj = Math.floor(q[1] * mLng(Math.round(q[0])) / GAP);
+function addSpot(q, gap) {
+  const bi = Math.floor(q[0] * mLat / BUCKET), bj = Math.floor(q[1] * mLng(Math.round(q[0])) / BUCKET);
   for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++)
-    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o, q) < GAP) return;
-  const k = bi + ':' + bj; (near.get(k) || near.set(k, []).get(k)).push(q);
+    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o[0], q) < Math.min(gap, o[1])) return;
+  const k = bi + ':' + bj; (near.get(k) || near.set(k, []).get(k)).push([q, gap]);
   pts.set('r' + Math.round(q[0] * 1e5) + ':' + Math.round(q[1] * 1e5), q);
 }
-// put a spot every SPACING metres along a line of [lat,lng]; keep(q) says whether a spot belongs to this tile
-function addLine(g, keep) {
+// walk along a line of [lat,lng] (uv: the same points in tile units), dropping a spot every sp(u,v) metres;
+// keep(q) says whether a spot belongs to this tile
+function addLine(g, uv, keep, sp) {
   let len = 0; for (let i = 1; i < g.length; i++) len += dist(g[i - 1], g[i]);
   if (len < 4) return;
-  const n = Math.max(1, Math.round(len / SPACING)), gap = len / n;
-  let want = gap / 2, run = 0;
-  for (let i = 1; i < g.length && want < len; i++) {
+  let want = Math.min(len / 2, sp(uv[0]) / 2), run = 0;
+  for (let i = 1; i < g.length; i++) {
     const d = dist(g[i - 1], g[i]);
-    while (want <= run + d && want < len) {
+    while (want <= run + d) {
       const f = d ? (want - run) / d : 0;
       const q = [g[i - 1][0] + (g[i][0] - g[i - 1][0]) * f, g[i - 1][1] + (g[i][1] - g[i - 1][1]) * f];
-      if (keep(q)) addSpot(q);
-      want += gap;
+      const here = sp([uv[i - 1][0] + (uv[i][0] - uv[i - 1][0]) * f, uv[i - 1][1] + (uv[i][1] - uv[i - 1][1]) * f]);
+      if (keep(q)) addSpot(q, here * 0.8);
+      want += here;
     }
     run += d;
   }
@@ -1128,11 +1132,31 @@ async function loadTile(x, y) {
     const feats = readMVT(await r.arrayBuffer(), 'transportation');
     const [n, w] = tileLL(x, y), [sth, e] = tileLL(x + 1, y + 1);
     const inside = q => q[0] <= n && q[0] > sth && q[1] >= w && q[1] < e;
+    const lines = [];
     for (const f of feats) {
       const c = f.props.class || '', sub = f.props.subclass || '';
       if (SKIP.test(c) || sub === 'platform' || sub === 'corridor' || f.props.brunnel === 'tunnel') continue;
-      for (const line of f.lines) addLine(line.map(([u, v]) => tileLL(x + u, y + v)), inside);
+      for (const uv of f.lines) lines.push([uv, uv.map(([u, v]) => tileLL(x + u, y + v))]);
     }
+    // km of path in each of CELLS x CELLS patches, then smoothed with the neighbours so spacing changes gently
+    const cl = u => Math.max(0, Math.min(CELLS - 1, Math.floor(u * CELLS)));
+    const km = Array(CELLS * CELLS).fill(0);
+    for (const [uv, g] of lines) for (let i = 1; i < g.length; i++) {
+      const mu = (uv[i - 1][0] + uv[i][0]) / 2, mv = (uv[i - 1][1] + uv[i][1]) / 2;
+      if (mu < 0 || mu >= 1 || mv < 0 || mv >= 1) continue;
+      km[cl(mv) * CELLS + cl(mu)] += dist(g[i - 1], g[i]) / 1000;
+    }
+    const area = dist([n, w], [sth, w]) / 1000 * dist([n, w], [n, e]) / 1000 / (CELLS * CELLS);
+    const space = km.map((_, k) => {
+      const r = Math.floor(k / CELLS), c = k % CELLS; let sum = 0, cnt = 0;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const rr = r + dr, cc = c + dc; if (rr < 0 || cc < 0 || rr >= CELLS || cc >= CELLS) continue;
+        const wgt = dr || dc ? 1 : 2; sum += km[rr * CELLS + cc] * wgt; cnt += wgt;
+      }
+      return spacingFor(sum / cnt / area);
+    });
+    const sp = ([u, v]) => space[cl(v) * CELLS + cl(u)];
+    for (const [uv, g] of lines) addLine(g, uv, inside, sp);
     tilesDone.add(key); return true;
   } catch (e) { loadRoads.err = e.message || 'blocked'; return false; }
   finally { tilesBusy.delete(key); }
