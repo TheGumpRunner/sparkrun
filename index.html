@@ -1028,9 +1028,9 @@ const ring = L.circle(FALLBACK, { radius: prefs.radius, color: '#ff4b3e', weight
 const target = L.circleMarker(FALLBACK, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#fff', fillOpacity: 1 });
 
 /* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap data via OpenFreeMap vector tiles) ---------- */
-// Spacing follows how many roads and trails there are: about 300 m apart downtown, about 60 m apart out in the country.
+// Spacing follows how many roads and trails there are: about 330 m apart downtown, about 140 m apart out in the country.
 // It is worked out per ~400 m patch from the km of path in and around that patch.
-const SP_MIN = 60, SP_MAX = 320, SP_K = 60, CELLS = 4, BUCKET = SP_MAX * 0.8, Z = 14;
+const SP_MIN = 85, SP_MAX = 400, SP_K = 85, CELLS = 4, BUCKET = SP_MAX * 0.8, Z = 14;
 const spacingFor = kmPerKm2 => Math.max(SP_MIN, Math.min(SP_MAX, SP_K * Math.sqrt(kmPerKm2)));
 const SKIP = /^(motorway|trunk|transit|rail|ferry|aerialway|busway|bus_guideway|raceway)$|_construction$/;
 const items = new Map(); // id -> {p, orb, layer}
