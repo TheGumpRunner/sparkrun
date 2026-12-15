@@ -824,6 +824,12 @@ const $ = id => document.getElementById(id);
 const CELL = 200, GEN_R = 900, ORB_EVERY = 60, POWER_MS = 30000;
 const RESPAWN = { free: 12 * 3600e3, pro: 3 * 60e3 };
 const FALLBACK = [40.7812, -73.9665];
+/* ---------- phone app (Capacitor): native GPS that keeps going with the screen locked, sign-in links, haptics.
+   On the website these are all null and the browser APIs are used instead. ---------- */
+const CAP = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform() ? window.Capacitor : null;
+const plug = name => CAP ? CAP.registerPlugin(name) : null;
+const BG = plug('BackgroundGeolocation'), APP = plug('App'), HAP = plug('Haptics'), NOTE = plug('LocalNotifications'), HTTP = plug('CapacitorHttp');
+const AUTH_LINK = 'sparkrun://auth';
 const today = (() => { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); })();
 
 const store = {
@@ -862,6 +868,22 @@ function loadCloud() {
     cloud.sb.auth.onAuthStateChange((ev, session) => setTimeout(() => onUser(session ? session.user : null), 0));
     return cloud.sb;
   }));
+}
+// in the app, the link in the sign-in email opens sparkrun://auth#access_token=…&refresh_token=…
+async function openAuthLink(url) {
+  if (!url || !url.startsWith(AUTH_LINK)) return;
+  const sb = await loadCloud(); if (!sb) return;
+  const q = new URLSearchParams((url.split('#')[1] || '') + '&' + ((url.split('?')[1] || '').split('#')[0]));
+  if (q.get('error_description')) { drawAccount("That sign-in link didn't work: " + q.get('error_description').replace(/\.?$/, '.') + ' Ask for a new one, or type the code.'); return; }
+  let res = null;
+  if (q.get('access_token') && q.get('refresh_token')) res = await sb.auth.setSession({ access_token: q.get('access_token'), refresh_token: q.get('refresh_token') });
+  else if (q.get('code')) res = await sb.auth.exchangeCodeForSession(q.get('code'));
+  if (res && res.error) { drawAccount("That sign-in link didn't work: " + res.error.message); return; }
+  if (res) { cloud.sent = null; banner('Signed in.'); }
+}
+if (APP) {
+  APP.addListener('appUrlOpen', e => openAuthLink(e.url));
+  APP.getLaunchUrl().then(r => r && openAuthLink(r.url)).catch(() => {});
 }
 async function onUser(u) {
   const was = cloud.user && cloud.user.id; cloud.user = u;
@@ -936,7 +958,7 @@ $('acctBody').onclick = async e => {
     if (a === 'send') {
       const email = $('email').value.trim();
       if (!/^\S+@\S+\.\S+$/.test(email)) { drawAccount('Type your email address first.'); return; }
-      const { error } = await cloud.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, data: { name: prefs.name && prefs.name !== 'You' ? prefs.name : 'Runner' } } });
+      const { error } = await cloud.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: CAP ? AUTH_LINK : location.origin + location.pathname, data: { name: prefs.name && prefs.name !== 'You' ? prefs.name : 'Runner' } } });
       if (error) { drawAccount("Couldn't send the email: " + error.message); return; }
       cloud.sent = email; drawAccount();
     } else if (a === 'verify') {
@@ -970,7 +992,22 @@ const rnd = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(se
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, minZoom: 12, preferCanvas: true, attributionControl: true }).setView(FALLBACK, 17);
 let tileFails = 0, tileOk = 0;
-const tiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+// In the app there is no web page address to send, which tile.openstreetmap.org refuses, so the phone fetches
+// tiles itself and names the app, as OSM's tile policy asks of apps.
+const NativeTiles = L.TileLayer.extend({
+  createTile(coords, done) {
+    const img = document.createElement('img'); img.alt = ''; img.setAttribute('role', 'presentation');
+    HTTP.request({ url: this.getTileUrl(coords), method: 'GET', responseType: 'blob',
+      headers: { 'User-Agent': 'Sparkrun/1.0 (+https://github.com/TheGumpRunner/sparkrun)' } })
+      .then(r => {
+        if (r.status !== 200 || !r.data) throw new Error('tile ' + r.status);
+        img.onload = () => done(null, img); img.onerror = () => done(new Error('tile decode'), img);
+        img.src = 'data:image/png;base64,' + r.data;
+      }).catch(err => done(err, img));
+    return img;
+  }
+});
+const tiles = (CAP && HTTP ? (u, o) => new NativeTiles(u, o) : L.tileLayer)('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, subdomains: 'abc', attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
 tiles.on('tileload', () => tileOk++);
@@ -1199,8 +1236,9 @@ map.on('dragstart', () => { follow = false; });
 $('center').onclick = () => { follow = true; if (S.pos) map.setView(S.pos, Math.max(map.getZoom(), 16)); };
 
 // GPS
-let watch = null;
+let watch = null, watchBg = false, watchSeq = 0, askedNote = false;
 function startGPS() {
+  if (BG) { nativeGPS(); return; }
   if (watch != null) return;
   if (!navigator.geolocation) { gpsFail('This browser has no GPS access.'); return; }
   try {
@@ -1210,7 +1248,32 @@ function startGPS() {
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   } catch (e) { gpsFail('GPS is blocked here.'); }
 }
-function stopGPS() { if (watch != null) { try { navigator.geolocation.clearWatch(watch); } catch (e) {} watch = null; } }
+function stopGPS() {
+  if (watch == null) return;
+  if (BG) { watchSeq++; if (watch !== 'pending') BG.removeWatcher({ id: watch }).catch(() => {}); }
+  else try { navigator.geolocation.clearWatch(watch); } catch (e) {}
+  watch = null;
+}
+// App GPS. While a run is going it keeps tracking with the screen locked: Android shows a notification for it,
+// iPhone shows the blue location pill. Paused or not started, it only tracks while the app is open.
+function nativeGPS() {
+  const bg = S.running;
+  if (watch != null && watchBg === bg) return;
+  stopGPS();
+  if (bg && !askedNote && NOTE && CAP.getPlatform() === 'android') { askedNote = true; NOTE.requestPermissions().catch(() => {}); }
+  const seq = ++watchSeq; watch = 'pending'; watchBg = bg;
+  const opts = { requestPermissions: true, stale: false, distanceFilter: 0 };
+  if (bg) Object.assign(opts, { backgroundTitle: 'Sparkrun is tracking your run', backgroundMessage: 'Collecting sparks with your screen locked. Pause the run in the app to stop.' });
+  BG.addWatcher(opts, (loc, err) => {
+    if (seq !== watchSeq) return;
+    if (err) {
+      if (err.code === 'NOT_AUTHORIZED') { gpsFail('Sparkrun has no location permission. Turn it on in Settings > Sparkrun > Location.'); BG.openSettings().catch(() => {}); }
+      else gpsFail("Can't get a GPS fix yet.");
+      return;
+    }
+    if (loc && !S.test) moveTo([loc.latitude, loc.longitude], loc.accuracy);
+  }).then(id => { if (seq === watchSeq) watch = id; else BG.removeWatcher({ id }).catch(() => {}); }, () => { if (seq === watchSeq) { watch = null; gpsFail('GPS is blocked here.'); } });
+}
 function gpsFail(msg) {
   stopGPS();
   if (!S.test) { setTest(true); banner(msg + ' Switched to Test mode: tap the map to move.'); }
@@ -1226,10 +1289,12 @@ function setTest(on) {
 $('mode').onclick = () => setTest(!S.test);
 
 /* ---------- loop ---------- */
-let lastT = performance.now();
+let lastT = performance.now(), lastWall = Date.now();
 function tick() {
   const now = performance.now(), dt = Math.min(1, (now - lastT) / 1000); lastT = now;
-  if (S.running) { S.ms += dt * 1000; if (S.test) S.usedTest = true; }
+  // the run clock uses wall time: animation frames stop while the screen is locked, but the run goes on
+  const wall = Date.now(), gap = Math.max(0, Math.min(wall - lastWall, 6 * 3600e3)); lastWall = wall;
+  if (S.running) { S.ms += gap; if (S.test) S.usedTest = true; }
   if (S.test && goal && S.pos) {
     moveTo(step(S.pos, goal, prefs.speed * dt));
     if (dist(S.pos, goal) < .5) { goal = null; target.remove(); }
@@ -1275,7 +1340,10 @@ function toast(t) {
   const el = document.createElement('div'); el.className = 'toast'; el.textContent = t;
   $('toasts').appendChild(el); setTimeout(() => el.remove(), 1000);
 }
-function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} }
+function buzz(p) {
+  if (HAP) { const ms = Array.isArray(p) ? p.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0) : p; HAP.vibrate({ duration: ms }).catch(() => {}); return; }
+  try { navigator.vibrate && navigator.vibrate(p); } catch (e) {}
+}
 
 let lock = null;
 async function wake(on) {
@@ -1287,8 +1355,9 @@ function setRunning(on) {
   wake(on);
   if (on && !shades.length) resetShades();
   if (on) cloudRun();
+  if (BG && watch != null && !S.test) nativeGPS(); // switch between screen-locked tracking and app-open tracking
 }
-$('go').onclick = () => { if (!S.test) startGPS(); setRunning(!S.running); };
+$('go').onclick = () => { setRunning(!S.running); if (!S.test) startGPS(); };
 $('finish').onclick = async () => {
   const run = { name: prefs.name || 'You', score: S.score, km: +(S.dist / 1000).toFixed(2), ms: Math.round(S.ms), at: Date.now() };
   $('finish').disabled = true;

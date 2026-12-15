@@ -1,0 +1,12 @@
+{
+  "appId": "com.thegumprunner.sparkrun",
+  "appName": "Sparkrun",
+  "webDir": "www",
+  "backgroundColor": "#ff4b3e",
+  "android": {
+    "useLegacyBridge": true
+  },
+  "ios": {
+    "contentInset": "never"
+  }
+}

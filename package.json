@@ -1,0 +1,27 @@
+{
+  "name": "sparkrun",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sparkrun: a running game on a real map, as a web page and as iPhone and Android apps.",
+  "scripts": {
+    "build": "node scripts/build-web.mjs",
+    "sync": "node scripts/build-web.mjs && cap sync",
+    "assets": "capacitor-assets generate --iconBackgroundColor '#ff4b3e' --splashBackgroundColor '#ff4b3e'"
+  },
+  "dependencies": {
+    "@capacitor-community/background-geolocation": "^2.0.0",
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/ios": "^9.2.0",
+    "@capacitor/local-notifications": "^9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^9.2.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

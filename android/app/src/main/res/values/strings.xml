@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Sparkrun</string>
+    <string name="title_activity_main">Sparkrun</string>
+    <string name="package_name">com.thegumprunner.sparkrun</string>
+    <string name="custom_url_scheme">com.thegumprunner.sparkrun</string>
+    <string name="capacitor_background_geolocation_notification_channel_name">Run tracking</string>
+    <string name="capacitor_background_geolocation_notification_color">#ff4b3e</string>
+</resources>
