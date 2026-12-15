@@ -4,6 +4,8 @@ A running game prototype played on a real map. Sparks are scattered all over the
 
 Open the GitHub Pages site on your phone (iPhone or Android), allow location, and tap **Start run**. Indoors, switch to **Test** and tap the map to move.
 
+**Phone apps:** the same game also builds as iPhone and Android apps that keep tracking with the screen locked. See [APPS.md](APPS.md).
+
 Map data © OpenStreetMap contributors. Leaflet 1.9.4 is inlined (BSD-2).
 
 ## Accounts and the shared leaderboard (Supabase)
