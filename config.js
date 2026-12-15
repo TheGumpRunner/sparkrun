@@ -4,6 +4,6 @@
    meant to be public: what each runner can do is locked down by supabase/setup.sql.
    Leave them empty and the game keeps everything on the phone, as before. */
 window.SPARKRUN_CONFIG = {
-  url: '',
+  url: 'https://gcgjcvofttiklnpxvwri.supabase.co',
   key: 'sb_publishable_sLS8bs6zdAwHSqQi1FhNCw_nQoWnKxg'
 };
