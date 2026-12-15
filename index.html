@@ -701,23 +701,29 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
 #stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;text-align:center}
 #stats b{display:block;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
 #stats span{font-size:13px;color:#6b5a55}
-#ctl{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:8px}
+#ctl{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));gap:8px}
+#finish{background:var(--spark);color:var(--ink);font-weight:800}#finish[hidden]{display:none}
+#name{font:inherit;font-size:16px;min-height:44px;border:2px solid #e2cfc4;border-radius:12px;padding:0 12px;background:#fff;color:var(--ink)}
+#lbList{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:50vh;overflow:auto}
+#lbList li{display:grid;grid-template-columns:2em minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:8px 10px;border-radius:12px;background:#f6ebe4}
+#lbList li.me{background:var(--spark);font-weight:700}
+#lbList li.sample{color:#7b6a64}
+#lbList b{font-size:18px}#lbList small{font-size:13px;color:#7b6a64}
+.sheet{position:fixed;inset:0;z-index:1000;background:#0007;display:none;align-items:flex-end}.sheet.on{display:flex}
 #go{background:var(--red);color:#fff;font-weight:800;font-size:18px}
 #go.pause{background:var(--ink)}
-#mode,#gear{background:#f1e3da;color:var(--ink);font-weight:700}
+#mode,#gear,#board{background:#f1e3da;color:var(--ink);font-weight:700}
 #mode.test{background:var(--spark)}
-#sheet{position:fixed;inset:0;z-index:1000;background:#0007;display:none;align-items:flex-end}
-#sheet.on{display:flex}
-#sheet>div{background:var(--paper);width:100%;max-width:520px;margin:0 auto;border-radius:20px 20px 0 0;padding:20px 16px calc(env(safe-area-inset-bottom,0px) + 20px);display:grid;gap:16px}
-#sheet h2{margin:0;font-size:22px}
+#sheet>div,#lb>div{background:var(--paper);width:100%;max-width:520px;margin:0 auto;border-radius:20px 20px 0 0;padding:20px 16px calc(env(safe-area-inset-bottom,0px) + 20px);display:grid;gap:16px}
+#sheet h2,#lb h2{margin:0;font-size:22px}
 .row{display:grid;gap:6px}
 .row label{font-weight:700}
 .seg{display:flex;gap:6px;flex-wrap:wrap}
 .seg button{background:#f1e3da;flex:1}
 .seg button.on{background:var(--ink);color:#fff}
-#sheet p{margin:0;font-size:14px;color:#6b5a55}
+#sheet p,#lb p{margin:0;font-size:14px;color:#6b5a55}
 #reset{background:transparent;color:var(--deep);text-decoration:underline;justify-self:start;padding:0}
-#close{background:var(--red);color:#fff;font-weight:800}
+#close,#lbClose{background:var(--red);color:#fff;font-weight:800}
 #intro{position:fixed;inset:0;z-index:1100;background:var(--red);color:#fff;display:flex;flex-direction:column;justify-content:center;padding:24px max(24px,env(safe-area-inset-left,0px));gap:18px}
 #intro.off{display:none}
 #intro h2{font-size:48px;line-height:1.05;margin:0;font-weight:800}
@@ -758,18 +764,32 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
   <div id="ctl">
     <button id="go">Start run</button>
     <button id="mode">GPS</button>
+    <button id="board">Board</button>
     <button id="gear">Settings</button>
   </div>
+  <button id="finish" hidden>Finish run and save score</button>
 </footer>
 
-<div id="sheet" role="dialog" aria-modal="true" aria-labelledby="shT">
+<div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="shT">
   <div>
     <h2 id="shT">Settings</h2>
+    <div class="row"><label for="name">Your name on the board</label><input id="name" maxlength="20" autocomplete="nickname"></div>
+    <div class="row"><label>Plan</label><div class="seg" id="segP"></div><p>Free: sparks you collect come back after 12 hours. Pro: they come back after 3 minutes, so you can keep scoring on a track. Pro is a preview switch for now; payments aren't built yet.</p></div>
     <div class="row"><label>Pickup radius</label><div class="seg" id="segR"></div><p>How close you need to get. Bigger is kinder to jumpy GPS.</p></div>
     <div class="row"><label>Shadows chasing you</label><div class="seg" id="segS"></div></div>
     <div class="row"><label>Test mode speed</label><div class="seg" id="segV"></div><p>In test mode, tap the map and your runner heads there at this speed.</p></div>
-    <button id="reset">Reset today's sparks and score</button>
+    <button id="reset">Bring back all sparks and clear this run</button>
     <button id="close">Done</button>
+  </div>
+</div>
+
+<div id="lb" class="sheet" role="dialog" aria-modal="true" aria-labelledby="lbT">
+  <div>
+    <h2 id="lbT">Leaderboard</h2>
+    <div class="seg" id="segL"></div>
+    <ol id="lbList"></ol>
+    <p>Your runs are saved on this phone. Grey names are sample runners: a shared board for everyone needs a server, which is the next step.</p>
+    <button id="lbClose">Done</button>
   </div>
 </div>
 
@@ -781,7 +801,7 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
     <li><svg viewBox="0 0 34 34" width="34" height="34"><path d="M8 27a6 6 0 0 1-1-11.9A8 8 0 0 1 17 8a8 8 0 0 1 10 7.1A6 6 0 0 1 26 27z" fill="#3b2a4f" stroke="#fff" stroke-width="2"/><path d="M11 17l4 2M23 17l-4 2" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="21" r="1.8" fill="#fff"/><circle cx="20" cy="21" r="1.8" fill="#fff"/></svg><span>Shadows drift toward you. Let one touch you and you lose a heart.</span></li>
   </ul>
   <button id="play">Let's go</button>
-  <small>Sparks refresh every day. Indoors? Switch to Test and tap the map to move.</small>
+  <small>Collected sparks come back after 12 hours. Indoors? Switch to Test and tap the map to move.</small>
 </div>
 
 <script>/* Leaflet 1.9.4 (c) Volodymyr Agafonkin, BSD-2 */
@@ -794,7 +814,8 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
 <script>
 {
 const $ = id => document.getElementById(id);
-const CELL = 200, GEN_R = 900, ORB_EVERY = 12, POWER_MS = 30000;
+const CELL = 200, GEN_R = 900, ORB_EVERY = 60, POWER_MS = 30000;
+const RESPAWN = { free: 12 * 3600e3, pro: 3 * 60e3 };
 const FALLBACK = [40.7812, -73.9665];
 const today = (() => { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); })();
 
@@ -803,14 +824,19 @@ const store = {
   set(k, v) { try { localStorage.setItem('sparkrun:' + k, JSON.stringify(v)); } catch (e) {} }
 };
 
-const prefs = Object.assign({ radius: 15, shadows: true, speed: 3 }, store.get('prefs', {}));
-const saved = store.get('day:' + today, {});
+const prefs = Object.assign({ radius: 15, shadows: true, speed: 3, plan: 'free', name: 'You' }, store.get('prefs', {}));
+const saved = store.get('run', {});
 const S = {
-  score: saved.score || 0, items: saved.items || 0, dist: 0, ms: 0, lives: 3,
+  score: saved.score || 0, items: saved.items || 0, dist: saved.dist || 0, ms: saved.ms || 0, lives: 3,
   running: false, test: false, pos: null, last: null, power: 0
 };
-const got = new Set(saved.got || []);
-const persist = () => store.set('day:' + today, { score: S.score, items: S.items, got: [...got] });
+const got = new Map(Object.entries(store.get('got', {}))); // spark id -> when collected
+const taken = id => { const t = got.get(id); return t && Date.now() - t < RESPAWN[prefs.plan]; };
+const runs = store.get('runs', []);
+const persist = () => {
+  const now = Date.now(); for (const [k, t] of got) if (now - t > RESPAWN.free) got.delete(k);
+  store.set('got', Object.fromEntries(got)); store.set('run', { score: S.score, items: S.items, dist: S.dist, ms: S.ms });
+};
 
 /* ---------- geo helpers ---------- */
 const mLat = 111320;
@@ -831,7 +857,7 @@ function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^=
 const rnd = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false, preferCanvas: true, attributionControl: true }).setView(FALLBACK, 17);
+const map = L.map('map', { zoomControl: false, minZoom: 12, preferCanvas: true, attributionControl: true }).setView(FALLBACK, 17);
 let tileFails = 0, tileOk = 0;
 const tiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, subdomains: 'abc', attribution: '&copy; OpenStreetMap contributors'
@@ -967,6 +993,10 @@ async function loadRoads(p) {
   if (Date.now() < retryAt) return;
   const want = new Set();
   for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) { const [x, y] = tileOf(offset(p, dx * (GEN_R + 150), dy * (GEN_R + 150))); want.add(x + '/' + y); }
+  if (map.getZoom() >= 12) {
+    const b = map.getBounds(), [x0, y0] = tileOf([b.getNorth(), b.getWest()]), [x1, y1] = tileOf([b.getSouth(), b.getEast()]);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) if (want.size < 30) want.add(x + '/' + y);
+  }
   const todo = [...want].filter(k => !tilesDone.has(k) && !tilesBusy.has(k));
   if (!todo.length) return;
   if (!roads) banner('Finding roads and trails near you…');
@@ -982,9 +1012,11 @@ async function loadRoads(p) {
   if (S.pos) genAround(S.pos, true);
 }
 setInterval(() => { if (started && S.pos) loadRoads(S.pos); }, 20000);
+setInterval(() => { if (started && S.pos) genAround(S.pos, true); }, 15000); // brings back respawned sparks
+map.on('moveend', () => { if (started && S.pos) genAround(S.pos); });
 
 function place(id, q) {
-  const orb = rnd(hash(today + id))() < 1 / ORB_EVERY;
+  const orb = rnd(hash(id + ':' + (got.get(id) || today)))() < 1 / ORB_EVERY;
   const layer = orb ? L.marker(q, { icon: orbIcon, interactive: false })
                     : L.circleMarker(q, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#ffd23f', fillOpacity: 1, interactive: false });
   layer.addTo(map); items.set(id, { p: q, orb, layer });
@@ -993,11 +1025,11 @@ function genAround(p, noLoad) {
   if (!started) return;
   genAt = p;
   if (!noLoad) loadRoads(p);
-  const keep = new Set();
+  const keep = new Set(), view = map.getZoom() >= 12 ? map.getBounds().pad(0.25) : null;
   if (roads) {
     for (const [id, q] of pts) {
-      if (Math.abs(q[0] - p[0]) * mLat > GEN_R || dist(q, p) > GEN_R) continue;
-      keep.add(id); if (!items.has(id) && !got.has(id)) place(id, q);
+      if (!(view ? view.contains(q) : false) && (Math.abs(q[0] - p[0]) * mLat > GEN_R || dist(q, p) > GEN_R)) continue;
+      keep.add(id); if (!items.has(id) && !taken(id)) place(id, q);
     }
   } else if (roads === false) {
     const ref = Math.round(p[0]), cl = CELL / mLat, cg = CELL / mLng(ref);
@@ -1005,7 +1037,7 @@ function genAround(p, noLoad) {
     for (let i = i0 - n; i <= i0 + n; i++) for (let j = j0 - n; j <= j0 + n; j++) {
       const id = ref + ':' + i + ':' + j, q = [(i + .5) * cl, (j + .5) * cg];
       if (dist(q, p) > GEN_R) continue;
-      keep.add(id); if (!items.has(id) && !got.has(id)) place(id, q);
+      keep.add(id); if (!items.has(id) && !taken(id)) place(id, q);
     }
   }
   for (const [id, it] of items) if (!keep.has(id)) { it.layer.remove(); items.delete(id); }
@@ -1014,7 +1046,7 @@ function genAround(p, noLoad) {
 function collect(a, b) {
   for (const [id, it] of items) {
     if (segDist(it.p, a, b) > prefs.radius) continue;
-    it.layer.remove(); items.delete(id); got.add(id);
+    it.layer.remove(); items.delete(id); got.set(id, Date.now());
     if (it.orb) { S.score += 50; S.power = Date.now() + POWER_MS; toast('+50 power!'); buzz([60, 40, 60]); setShadeIcons(true); }
     else { S.score += 10; S.items++; toast('+10'); buzz(25); }
   }
@@ -1139,10 +1171,32 @@ async function wake(on) {
 }
 function setRunning(on) {
   S.running = on; $('go').textContent = on ? 'Pause' : (S.ms ? 'Resume' : 'Start run'); $('go').classList.toggle('pause', on);
+  $('finish').hidden = on || !S.ms;
   wake(on);
   if (on && !shades.length) resetShades();
 }
 $('go').onclick = () => { if (!S.test) startGPS(); setRunning(!S.running); };
+$('finish').onclick = () => {
+  const run = { name: prefs.name || 'You', score: S.score, km: +(S.dist / 1000).toFixed(2), ms: Math.round(S.ms), at: Date.now() };
+  runs.push(run); store.set('runs', runs.slice(-200));
+  S.score = 0; S.items = 0; S.dist = 0; S.ms = 0; S.lives = 3; trail.setLatLngs([]); persist(); setRunning(false); resetShades();
+  board.run = run; board.tab = 'today'; showBoard();
+};
+const SAMPLE = [['Maya R.', 1840, 9.2], ['Dev P.', 1510, 7.8], ['Jonah K.', 1290, 6.1], ['Priya S.', 980, 5.4], ['Luis M.', 720, 4.0], ['Ana T.', 430, 2.5]];
+const board = { tab: 'today', run: null };
+const esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+function showBoard() {
+  const day = new Date(); day.setHours(0, 0, 0, 0);
+  const mine = runs.filter(r => board.tab === 'all' || r.at >= day.getTime());
+  const rows = [...mine.map(r => ({ ...r, me: true })), ...SAMPLE.map(([name, score, km]) => ({ name, score, km, sample: true }))].sort((a, b) => b.score - a.score).slice(0, 30);
+  $('segL').innerHTML = [['today', 'Today'], ['all', 'All time']].map(([v, l]) => `<button data-v="${v}" class="${board.tab === v ? 'on' : ''}">${l}</button>`).join('');
+  $('lbList').innerHTML = rows.map((r, i) => `<li class="${r === rows.find(x => x.at && x.at === board.run?.at) ? 'me' : r.sample ? 'sample' : ''}"><span>${i + 1}</span><span>${esc(r.name)}${r.sample ? ' <small>sample</small>' : ''}</span><small>${r.km.toFixed(1)} km</small><b>${r.score}</b></li>`).join('');
+  $('lb').classList.add('on');
+}
+$('segL').onclick = e => { const b = e.target.closest('button'); if (b) { board.tab = b.dataset.v; showBoard(); } };
+$('board').onclick = () => { board.run = null; showBoard(); };
+$('lbClose').onclick = () => $('lb').classList.remove('on');
+$('lb').onclick = e => { if (e.target.id === 'lb') $('lb').classList.remove('on'); };
 function gameOver() {
   setRunning(false);
   banner(`Out of hearts! ${S.score} points over ${(S.dist / 1000).toFixed(2)} km. Tap Resume for three fresh hearts.`);
@@ -1153,20 +1207,23 @@ function gameOver() {
 const segs = [
   ['segR', 'radius', [[10, '10 m'], [15, '15 m'], [25, '25 m']]],
   ['segS', 'shadows', [[true, 'On'], [false, 'Off']]],
-  ['segV', 'speed', [[1.4, 'Walk'], [3, 'Jog'], [4.5, 'Run'], [15, 'Fast']]]
+  ['segV', 'speed', [[1.4, 'Walk'], [3, 'Jog'], [4.5, 'Run'], [15, 'Fast']]],
+  ['segP', 'plan', [['free', 'Free'], ['pro', 'Pro']]]
 ];
 function drawSegs() {
   for (const [id, key, opts] of segs) {
     $(id).innerHTML = opts.map(([v, l], i) => `<button data-i="${i}" class="${prefs[key] === v ? 'on' : ''}">${l}</button>`).join('');
-    $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; prefs[key] = opts[b.dataset.i][0]; store.set('prefs', prefs); ring.setRadius(prefs.radius); if (key === 'shadows') resetShades(); drawSegs(); };
+    $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; prefs[key] = opts[b.dataset.i][0]; store.set('prefs', prefs); ring.setRadius(prefs.radius); if (key === 'shadows') resetShades(); if (key === 'plan' && S.pos) genAround(S.pos, true); drawSegs(); };
   }
 }
 drawSegs();
+$('name').value = prefs.name;
+$('name').oninput = () => { prefs.name = $('name').value.trim().slice(0, 20); store.set('prefs', prefs); };
 $('gear').onclick = () => $('sheet').classList.add('on');
 $('close').onclick = () => $('sheet').classList.remove('on');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.remove('on'); };
 $('reset').onclick = () => {
-  got.clear(); S.score = 0; S.items = 0; S.dist = 0; S.ms = 0; S.lives = 3; trail.setLatLngs([]);
+  got.clear(); S.score = 0; S.items = 0; S.dist = 0; S.ms = 0; S.lives = 3; trail.setLatLngs([]); $('finish').hidden = true;
   items.forEach(it => it.layer.remove()); items.clear(); persist(); if (S.pos) genAround(S.pos); resetShades(); setRunning(false);
   $('sheet').classList.remove('on');
 };
@@ -1180,7 +1237,7 @@ $('play').onclick = () => {
 window.claude?.hot?.snapshot?.(() => ({ score: S.score, items: S.items, dist: S.dist, ms: S.ms }));
 moveTo(FALLBACK); // show a map behind the intro; real position replaces it
 S.pos = null; trail.setLatLngs([]);
-render();
+render(); setRunning(false);
 requestAnimationFrame(tick);
 }
 </script>
