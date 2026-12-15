@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#ff4b3e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Sparkrun</title>
-<meta name="claude:search" content="Sparkrun is a running game prototype played on a real street map. Sparks and power orbs are scattered everywhere around you; run to them to collect points while drifting shadows chase you. It looks like a bright red phone game HUD over a map, part arcade collecting game, part GPS fitness app. A test mode lets you tap the map to walk without going outside.">
+<meta name="claude:search" content="Sparkrun is a running game prototype played on a real street map. Sparks sit evenly spaced along the roads and trails around you; run to them to collect points while drifting shadows chase you. It looks like a bright red phone game HUD over a map, part arcade collecting game, part GPS fitness app. A test mode lets you tap the map to walk without going outside.">
 <link rel="preconnect" href="https://fonts.gstatic.com">
 <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700;800&display=swap" rel="stylesheet">
 <style>/* Leaflet 1.9.4, BSD-2 */
@@ -776,7 +776,7 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
 <div id="intro">
   <h2>Run anywhere.<br>Eat the sparks.</h2>
   <ul>
-    <li><svg viewBox="0 0 34 34"><circle cx="17" cy="17" r="7" fill="#ffd23f" stroke="#1b1210" stroke-width="2"/></svg><span>Sparks cover every street around you. Run past one to grab it, 10 points.</span></li>
+    <li><svg viewBox="0 0 34 34"><circle cx="17" cy="17" r="7" fill="#ffd23f" stroke="#1b1210" stroke-width="2"/></svg><span>Sparks line every road and trail around you. Run past one to grab it, 10 points.</span></li>
     <li><svg viewBox="0 0 34 34"><circle cx="17" cy="17" r="11" fill="#d6127e" stroke="#fff" stroke-width="3"/></svg><span>Power orbs are rare. Grab one and for 30 seconds the shadows flee, and catching one is 200 points.</span></li>
     <li><svg viewBox="0 0 34 34" width="34" height="34"><path d="M8 27a6 6 0 0 1-1-11.9A8 8 0 0 1 17 8a8 8 0 0 1 10 7.1A6 6 0 0 1 26 27z" fill="#3b2a4f" stroke="#fff" stroke-width="2"/><path d="M11 17l4 2M23 17l-4 2" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="21" r="1.8" fill="#fff"/><circle cx="20" cy="21" r="1.8" fill="#fff"/></svg><span>Shadows drift toward you. Let one touch you and you lose a heart.</span></li>
   </ul>
@@ -794,7 +794,7 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
 <script>
 {
 const $ = id => document.getElementById(id);
-const CELL = 40, GEN_R = 550, ORB_EVERY = 160, POWER_MS = 30000;
+const CELL = 40, GEN_R = 550, ORB_EVERY = 120, POWER_MS = 30000;
 const FALLBACK = [40.7812, -73.9665];
 const today = (() => { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); })();
 
@@ -853,27 +853,89 @@ const trail = L.polyline([], { color: '#ff4b3e', weight: 5, opacity: .75 }).addT
 const ring = L.circle(FALLBACK, { radius: prefs.radius, color: '#ff4b3e', weight: 1, fillOpacity: .08, interactive: false }).addTo(map);
 const target = L.circleMarker(FALLBACK, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#fff', fillOpacity: 1 });
 
-/* ---------- items: deterministic sparks in every 40 m cell ---------- */
+/* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap) ---------- */
+const SPACING = 25, FETCH_R = 900;
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 const items = new Map(); // id -> {p, orb, layer}
-let genAt = null;
-function genAround(p) {
-  genAt = p;
-  const ref = Math.round(p[0]), cl = CELL / mLat, cg = CELL / mLng(ref);
-  const i0 = Math.floor(p[0] / cl), j0 = Math.floor(p[1] / cg), n = Math.ceil(GEN_R / CELL);
-  const keep = new Set();
-  for (let i = i0 - n; i <= i0 + n; i++) for (let j = j0 - n; j <= j0 + n; j++) {
-    const id = ref + ':' + i + ':' + j; keep.add(id);
-    if (items.has(id) || got.has(id)) continue;
-    const r = rnd(hash(today + id));
-    if (r() > 0.72) continue;
-    const q = [(i + .15 + r() * .7) * cl, (j + .15 + r() * .7) * cg];
-    if (dist(q, p) > GEN_R) continue;
-    const orb = r() < 1 / ORB_EVERY;
-    const layer = orb ? L.marker(q, { icon: orbIcon, interactive: false })
-                      : L.circleMarker(q, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#ffd23f', fillOpacity: 1, interactive: false });
-    layer.addTo(map); items.set(id, { p: q, orb, layer });
+const pts = new Map();   // id -> [lat,lng] spark spots on the path network
+const near = new Map();  // 15 m buckets, to keep spots from piling up where paths meet
+const seenWays = new Set();
+const fetched = [];
+let genAt = null, fetching = false, roads = null, started = false;
+
+function addSpot(q) {
+  const bi = Math.floor(q[0] * mLat / 15), bj = Math.floor(q[1] * mLng(q[0]) / 15);
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++)
+    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o, q) < SPACING * 0.6) return;
+  const k = bi + ':' + bj; (near.get(k) || near.set(k, []).get(k)).push(q);
+  pts.set('r' + Math.round(q[0] * 1e5) + ':' + Math.round(q[1] * 1e5), q);
+}
+function addWays(els) {
+  els.filter(e => e.type === 'way' && e.geometry && !seenWays.has(e.id)).sort((x, y) => x.id - y.id).forEach(w => {
+    seenWays.add(w.id);
+    const g = w.geometry.map(n => [n.lat, n.lon]);
+    let len = 0; for (let i = 1; i < g.length; i++) len += dist(g[i - 1], g[i]);
+    if (len < 4) return;
+    const n = Math.max(1, Math.round(len / SPACING)), gap = len / n;
+    let want = gap / 2, run = 0;
+    for (let i = 1; i < g.length && want < len; i++) {
+      const d = dist(g[i - 1], g[i]);
+      while (want <= run + d && want < len) {
+        const f = d ? (want - run) / d : 0;
+        addSpot([g[i - 1][0] + (g[i][0] - g[i - 1][0]) * f, g[i - 1][1] + (g[i][1] - g[i - 1][1]) * f]);
+        want += gap;
+      }
+      run += d;
+    }
+  });
+}
+async function loadRoads(p) {
+  if (fetching || fetched.some(c => dist(c, p) < FETCH_R - GEN_R - 50)) return;
+  fetching = true;
+  if (roads === null) banner('Finding roads and trails near you…');
+  const s = offset(p, -FETCH_R, -FETCH_R), n = offset(p, FETCH_R, FETCH_R);
+  const q = `[out:json][timeout:25];way["highway"]["highway"!~"^(motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway|elevator|platform|corridor)$"]["access"!~"^(private|no)$"]["foot"!~"^(no|private)$"]["service"!~"^(driveway|parking_aisle|drive-through)$"](${s[0]},${s[1]},${n[0]},${n[1]});out geom;`;
+  let ok = false;
+  for (const url of OVERPASS) {
+    try {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
+      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+      clearTimeout(t);
+      if (!r.ok) continue;
+      addWays((await r.json()).elements || []); ok = true; break;
+    } catch (e) {}
   }
-  for (const [id, it] of items) if (!keep.has(id) || dist(it.p, p) > GEN_R + 80) { it.layer.remove(); items.delete(id); }
+  fetching = false;
+  if (ok) { fetched.push(p); if (roads === null) $('banner').classList.remove('on'); roads = true; }
+  else if (roads === null) { roads = false; banner("Couldn't load roads and trails, so sparks are on a plain grid for now."); }
+  if (S.pos) genAround(S.pos, true);
+}
+function place(id, q) {
+  const orb = rnd(hash(today + id))() < 1 / ORB_EVERY;
+  const layer = orb ? L.marker(q, { icon: orbIcon, interactive: false })
+                    : L.circleMarker(q, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#ffd23f', fillOpacity: 1, interactive: false });
+  layer.addTo(map); items.set(id, { p: q, orb, layer });
+}
+function genAround(p, noLoad) {
+  if (!started) return;
+  genAt = p;
+  if (roads !== false && !noLoad) loadRoads(p);
+  const keep = new Set();
+  if (roads) {
+    for (const [id, q] of pts) {
+      if (Math.abs(q[0] - p[0]) * mLat > GEN_R || dist(q, p) > GEN_R) continue;
+      keep.add(id); if (!items.has(id) && !got.has(id)) place(id, q);
+    }
+  } else if (roads === false) {
+    const ref = Math.round(p[0]), cl = CELL / mLat, cg = CELL / mLng(ref);
+    const i0 = Math.floor(p[0] / cl), j0 = Math.floor(p[1] / cg), n = Math.ceil(GEN_R / CELL);
+    for (let i = i0 - n; i <= i0 + n; i++) for (let j = j0 - n; j <= j0 + n; j++) {
+      const id = ref + ':' + i + ':' + j, q = [(i + .5) * cl, (j + .5) * cg];
+      if (dist(q, p) > GEN_R) continue;
+      keep.add(id); if (!items.has(id) && !got.has(id)) place(id, q);
+    }
+  }
+  for (const [id, it] of items) if (!keep.has(id)) { it.layer.remove(); items.delete(id); }
 }
 
 function collect(a, b) {
@@ -1037,7 +1099,7 @@ $('reset').onclick = () => {
 };
 
 $('play').onclick = () => {
-  $('intro').classList.add('off');
+  $('intro').classList.add('off'); started = true;
   setTest(false);
   setTimeout(() => { if (!S.pos) gpsFail('No GPS fix after 8 seconds.'); }, 8000);
 };
