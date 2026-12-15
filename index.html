@@ -794,7 +794,7 @@ footer{background:var(--paper);padding:12px 16px calc(env(safe-area-inset-bottom
 <script>
 {
 const $ = id => document.getElementById(id);
-const CELL = 40, GEN_R = 550, ORB_EVERY = 120, POWER_MS = 30000;
+const CELL = 200, GEN_R = 900, ORB_EVERY = 12, POWER_MS = 30000;
 const FALLBACK = [40.7812, -73.9665];
 const today = (() => { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); })();
 
@@ -854,11 +854,11 @@ const ring = L.circle(FALLBACK, { radius: prefs.radius, color: '#ff4b3e', weight
 const target = L.circleMarker(FALLBACK, { radius: 6, color: '#1b1210', weight: 2, fillColor: '#fff', fillOpacity: 1 });
 
 /* ---------- items: sparks evenly spaced along real roads and trails (OpenStreetMap data via OpenFreeMap vector tiles) ---------- */
-const SPACING = 25, Z = 14;
+const SPACING = 200, GAP = SPACING * 0.8, Z = 14;
 const SKIP = /^(motorway|trunk|transit|rail|ferry|aerialway|busway|bus_guideway|raceway)$|_construction$/;
 const items = new Map(); // id -> {p, orb, layer}
 const pts = new Map();   // id -> [lat,lng] spark spots on the path network
-const near = new Map();  // 20 m buckets, to keep spots from piling up where paths meet
+const near = new Map();  // GAP-sized buckets, to keep spots from piling up where paths meet
 const tilesDone = new Set(), tilesBusy = new Set();
 let genAt = null, roads = null, started = false, tileUrl = null, retryAt = 0;
 
@@ -919,9 +919,9 @@ function readMVT(buf, want) {
 }
 
 function addSpot(q) {
-  const bi = Math.floor(q[0] * mLat / 20), bj = Math.floor(q[1] * mLng(Math.round(q[0])) / 20);
+  const bi = Math.floor(q[0] * mLat / GAP), bj = Math.floor(q[1] * mLng(Math.round(q[0])) / GAP);
   for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++)
-    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o, q) < SPACING * 0.8) return;
+    for (const o of near.get((bi + i) + ':' + (bj + j)) || []) if (dist(o, q) < GAP) return;
   const k = bi + ':' + bj; (near.get(k) || near.set(k, []).get(k)).push(q);
   pts.set('r' + Math.round(q[0] * 1e5) + ':' + Math.round(q[1] * 1e5), q);
 }
